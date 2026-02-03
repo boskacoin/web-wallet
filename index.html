@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>BoskaCoin Web Wallet</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; background-color: black; color: #eee; }
+    input { background-color: #222; color: #eee; border: 1px solid #555; padding: 5px; }
+    button { background-color: #444; color: #eee; border: 1px solid #555; padding: 10px; cursor: pointer; }
+    button:hover { background-color: #666; }
+    pre { background-color: #111; padding: 10px; border: 1px solid #555; }
+    a { color: #66f; }
+    </style>
+<script src="bower_components/bitcore-lib/bitcore-lib.js"></script>
+  <script src="bower_components/bitcore-mnemonic/bitcore-mnemonic.js"></script>
+</head>
+<body>
+
+<h2><a href="https://boskacoin.org">BoskaCoin</a> Web Wallet</h2>
+<p>Make sure to download your private key and keep it safe! Your private key is not stored on any server, uploading just loads it into your browser memory.</p>
+
+<button onclick="createWallet()">Create New Wallet</button>
+<button onclick="unlockWallet()">Unlock Saved Wallet</button>
+
+<button onclick="download()">Download Private Key</button>
+<button onclick="upload()">Upload Private Key</button>
+
+<hr>
+
+<h3>My Balance on address <div id="address">---</div>:</h3>
+<div id="balance">--.-- BOSKA</div>
+<hr>
+<h3>Send Coins:</h3>
+
+<label>Password:</label><br>
+<input id="password" type="password" size="40"><br><br>
+
+<input id="wif" size="60" type="hidden"><br><br>
+
+<label>Send To:</label><br>
+<input id="to" size="60"><br><br>
+
+<label>Amount (coins):</label><br>
+<input id="amount"><br><br>
+
+<button onclick="send()">Send</button>
+
+<pre id="out"></pre>
+<script>
+    var bitcore = require('bitcore-lib');
+    var Mnemonic = require('bitcore-mnemonic');
+
+bitcore.Networks.add({
+  name: 'boskacoin',
+  alias: 'boska',
+  pubkeyhash: 12,
+  privatekey: 140,
+  scripthash: 8,
+  xpubkey: 0x0488B21E,
+  xprivkey: 0x0488ADE4,
+  networkMagic: 0xf3e5f4d8,
+  port: 19918,
+});
+const network = bitcore.Networks.get('mycoin');
+
+const COIN = 100000000; // 1 BOSKA in satoshis
+const FEE  = 0.1 * COIN; // 0.1 BOSKA fee
+
+async function updateBalance() {
+  const wif = document.getElementById("wif").value.trim();
+  if (!wif) return;
+
+  const priv = bitcore.PrivateKey.fromWIF(wif);
+  const addr = priv.toAddress(network).toString();
+  document.getElementById("address").textContent = addr;
+
+  const res = await fetch(`api.php?action=balance&address=${addr}`)
+    .then(r => r.json());
+
+  const bal = res.balance;
+  document.getElementById("balance").textContent = bal + " BOSKA";
+}
+
+setInterval(updateBalance, 10000);
+
+async function download() {
+  const item = localStorage.getItem("wallet");
+  if (!item) return log("No wallet found in local storage");
+  const wif = item;
+
+  const blob = new Blob([wif], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "boskacoin_private_key.txt";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+
+  log("Private key downloaded");
+}
+
+async function upload() {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "text/plain";
+
+  input.onchange = e => {
+    const file = e.target.files[0];
+    const reader = new FileReader();
+    reader.onload = event => {
+      localStorage.setItem("wallet", event.target.result);
+      if (!password()) {
+        log("Private key uploaded but wallet not unlocked. Please enter your password and unlock the wallet.");
+        return;
+      }
+      unlockWallet();
+      log("Private key uploaded");
+      updateBalance();
+    };
+    reader.readAsText(file);
+  };
+
+  input.click();
+}
+
+async function createWallet() {
+const privateKey = new bitcore.PrivateKey('boskacoin');
+const address = privateKey.toAddress().toString();
+const wif = privateKey.toWIF();
+
+
+  const pwd = password();
+  if (!pwd) return log("Password required. Create a new password and try again.");
+
+  const encrypted = await encrypt(wif, pwd);
+  localStorage.setItem("wallet", JSON.stringify(encrypted));
+
+  document.getElementById("wif").value = wif;
+  log("New wallet created and encrypted.\nSAVE YOUR PASSWORD.");
+}
+async function unlockWallet() {
+  const blob = localStorage.getItem("wallet");
+  if (!blob) return log("No wallet found");
+
+  const pwd = password();
+  if (!pwd) return log("Password required");
+
+  try {
+    const { wif } = await decrypt(JSON.parse(blob), pwd);
+    document.getElementById("wif").value = wif;
+    log("Wallet unlocked");
+    updateBalance();
+  } catch {
+    log("Wrong password");
+  }
+}
+
+async function send() {
+  const wif = document.getElementById("wif").value.trim();
+  const to  = document.getElementById("to").value.trim();
+  const amt = parseFloat(document.getElementById("amount").value);
+
+  const priv = bitcore.PrivateKey.fromWIF(wif);
+  const addr = priv.toAddress(network).toString();
+
+  const utxos = await fetch(`api.php?action=utxos&address=${addr}`)
+    .then(r => r.json());
+
+  if (!utxos.length) return log("No UTXOs");
+
+  const formatted = utxos.map(u => ({
+    txId: u.txid,
+    outputIndex: u.vout,
+    address: addr,
+    script: u.scriptPubKey,
+    satoshis: Math.floor(u.amount * COIN)
+  }));
+
+  const sendValue = Math.floor(amt * COIN);
+
+  const tx = new bitcore.Transaction()
+    .from(formatted)
+    .to(to, sendValue)
+    .change(addr)
+    .fee(FEE)
+    .sign(priv);
+
+  const rawtx = tx.serialize();
+
+  const res = await fetch("api.php?action=broadcast", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rawtx })
+  }).then(r => r.json());
+
+  log("TXID: " + res.txid);
+}
+
+async function encrypt(wif, password) {
+  const iv   = crypto.getRandomValues(new Uint8Array(12));
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key  = await deriveKey(password, salt);
+
+  const enc = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    new TextEncoder().encode(wif)
+  );
+
+  return {
+    iv: b64(iv),
+    salt: b64(salt),
+    data: b64(new Uint8Array(enc))
+  };
+}
+
+async function decrypt(blob, password) {
+  const key = await deriveKey(password, ub64(blob.salt));
+
+  const dec = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: ub64(blob.iv) },
+    key,
+    ub64(blob.data)
+  );
+
+  return { wif: new TextDecoder().decode(dec) };
+}
+
+async function deriveKey(password, salt) {
+  const baseKey = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: 250000, hash: "SHA-256" },
+    baseKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+const password = () => document.getElementById("password").value.trim();
+const log = s => document.getElementById("out").textContent += s + "\n";
+const b64  = b => btoa(String.fromCharCode(...b));
+const ub64 = s => new Uint8Array(atob(s).split("").map(c => c.charCodeAt(0)));
+</script>
+</body>
+</html>
