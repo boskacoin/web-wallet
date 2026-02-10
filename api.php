@@ -58,7 +58,7 @@ if ($action === "broadcast") {
 if ($action === "balance") {
     $address = $_GET["address"];
     rpc("importaddress", [$address, "", false]);
-    $utxos = rpc("listunspent", [6, 9999999, [$address]]);
+    $utxos = rpc("listunspent", [0, 9999999, [$address], true]);
     $total = 0;
     foreach ($utxos as $utxo) {
         $total += $utxo["amount"];
